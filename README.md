@@ -1,51 +1,45 @@
-# Tailscale for MustardOS
+# TailscaleMu
 
-MustardOS 2606.0 (Andromeda) removed the bundled Tailscale Web Service (`MustardOS/internal` commit `40996994`, 20 Oct 2026). This application brings it back as a standalone app with its own copy of the official static `tailscale`/`tailscaled` arm64 binaries, so later OS updates do not break it.
+Tailscale for **[MustardOS](https://muos.dev/)** on the **Anbernic RG35XX family** (Allwinner H700), with a controller UI built on **[fskit](https://github.com/fragilesilver/fskit)**, the LÖVE2D kit behind BatteryMu, ClockMu, JarMu, SwapMu and ScrapMu.
 
-Tested on the Anbernic RG34XXSP running MustardOS 2606.0. It should work on any H700/A133 arm64 device running MustardOS.
+A fork of [mja00/muos-tailscale-plugin](https://github.com/mja00/muos-tailscale-plugin), which brought Tailscale back after MustardOS 2606.0 removed the bundled service. TailscaleMu keeps its daemon handling and updater and replaces the Mustard Terminal text menu with a full-screen fskit app. It also supports Supernova.
+
+> **muOS releases:** each release has two packages, built from the same code:
+> - `TailscaleMu-<version>-andromeda.muxapp`: MustardOS **2606.0 Andromeda**
+> - `TailscaleMu-<version>-supernova.muxapp`: MustardOS **2612 Supernova**
 
 ## Install
 
-1. Download `Tailscale.muxapp` from the [latest release](https://github.com/mja00/muos-tailscale-plugin/releases/latest).
+1. Download the package for your MustardOS release from [Releases](https://github.com/fragilesilver/TailscaleMu/releases).
 2. Copy it to the `ARCHIVE` folder on SD1.
-3. Open **Applications > Archive Manager** and install it.
-4. Open **Applications > Tailscale**.
+3. Open **Applications → Archive Manager** and install it.
+4. Open **Applications → Tailscale**.
 
-## Update
-
-From v1.0.3, open **Applications > Tailscale**. When a newer release exists, the menu shows **Update available**; choose **Update to vX.Y.Z**. The app downloads the release from GitHub, checks its SHA-256, swaps itself in place, keeps your login, and restarts Tailscale if it was running. **Check for Updates** does the same on demand.
-
-On v1.0.2 or earlier, update by hand once:
-
-1. Open **Applications > Tailscale** and choose **Stop Tailscale**, so the old daemon is not left running alongside the new CLI.
-2. Download the new `Tailscale.muxapp` from the [latest release](https://github.com/mja00/muos-tailscale-plugin/releases/latest) and copy it to the `ARCHIVE` folder on SD1, replacing the old one.
-3. Open **Applications > Archive Manager** and install it. Your login and settings are kept.
-4. Open **Applications > Tailscale**, choose **Start Tailscale**, then **Connect** if it does not reconnect on its own.
-
-## Build
-
-```sh
-./build.sh
-```
-
-Downloads the pinned Tailscale release from `pkgs.tailscale.com`, checks its SHA-256, and writes `dist/Tailscale.muxapp`. To change the version, override both `TS_VERSION` and `TS_SHA256`. Set `APP_VERSION=vX.Y.Z` to stamp a release version; without it the build is marked `dev` and never updates itself.
+**Coming from mja00's Tailscale app?** Stop Tailscale in the old app first. TailscaleMu installs alongside it as `MUOS/application/TailscaleMu` and copies the old app's `state` on first start, so the device keeps its identity and you don't need to log in again. Then remove the old `Tailscale` app. If you turned on **Start on Boot** in the old app, turn it off there before removing it, or turn it on in TailscaleMu, which removes the old app's boot script.
 
 ## Use
 
-The app opens a menu in Mustard Terminal:
-
 | Button | Action |
 |--------|--------|
-| D-pad  | Move   |
-| Start  | Select |
-| B      | Back / exit |
+| **D-pad** | Move |
+| **A** / **START** | Select |
+| **SELECT** | Theme |
+| **B** | Back (asks before quitting) |
+| **L1 / R1** | Page (device list, output) |
+
+The top cards show the connection status, the device's tailnet IPv4 address and its MagicDNS name. The menu changes with the state:
 
 - **Start Tailscale** starts the daemon.
-- **Log In** shows a QR code and login URL. Scan it with your phone and approve the device; press B to cancel.
-- **Start on Boot** installs `MUOS/init/tailscale.sh`, which waits up to 2 minutes for Wi-Fi before starting the daemon. This also turns on **Advanced > User Init Scripts**, because init scripts only run when it is on.
-- **Disconnect**, **Log Out** and **Stop Tailscale** do what they say.
+- **Log In** shows a QR code and the login URL. Scan it with your phone and approve the device; the screen closes on its own once you're in. B cancels.
+- **Show Devices** lists the other devices on your tailnet: online first, with IP and OS.
+- **Disconnect**, **Log Out** (asks first) and **Stop Tailscale** do what they say.
+- **Start on Boot** starts Tailscale automatically and turns on **Advanced → User Init Scripts**, which muOS needs for this:
+  - On **Andromeda** it adds an init script (`MUOS/init/tailscalemu.sh`) that waits up to 2 minutes for Wi-Fi.
+  - On **Supernova** it adds a `network_connect` hook (`MUOS/hook/network_connect/tailscalemu.sh`), so Tailscale starts each time Wi-Fi connects.
+- **Check for Updates** / **Update to vX.Y.Z** downloads the matching package from this repo's releases, checks its SHA-256 and swaps the app in place. Your login and theme are kept, and Tailscale restarts if it was running.
+- **Ten themes** (fskit): press SELECT.
 
-Once the daemon has started, `tailscale` is linked into `/usr/bin`, so the normal CLI works over SSH:
+Quitting the app leaves Tailscale running. Once the daemon is up, `tailscale` is linked into `/usr/bin`, so the CLI works over SSH:
 
 ```sh
 tailscale status
@@ -54,15 +48,38 @@ tailscale ip -4
 
 ## Details
 
-- Node state lives in `MUOS/application/Tailscale/state`. If you upgraded in place from 2601 and `/opt/muos/config/tailscale` still exists, it is copied over on first start so the device keeps its identity.
-- The daemon uses the kernel TUN device when available and falls back to userspace networking otherwise. In userspace mode other tailnet devices can still reach this device (SSH, SFTP, Syncthing), but outbound traffic from the device does not route through the tailnet.
-- To use Headscale or another control server, put its URL on the first line of `MUOS/application/Tailscale/login_server`.
-- Daemon log: `/tmp/tailscaled.log`.
+- Node state: `MUOS/application/TailscaleMu/state`. On first start it is copied from mja00's app (`application/Tailscale/state`) or from muOS 2601's `/opt/muos/config/tailscale`, whichever exists.
+- The daemon uses the kernel TUN device when available, otherwise userspace networking. In userspace mode other devices can still reach this one (SSH, SFTP, Syncthing), but outbound traffic from the device doesn't go through the tailnet.
+- Headscale or another control server: put its URL on the first line of `MUOS/application/TailscaleMu/login_server`.
+- Logs: app `TailscaleMu/tailscalemu.log`, daemon `/tmp/tailscaled.log`.
+
+### Layout
+
+| Path | What |
+|------|------|
+| `main.lua`, `conf.lua` | the fskit UI |
+| `lib/job.lua` | runs shell commands in the background so the UI never blocks |
+| `lib/json.lua` | reads `tailscale status --json` (no `jq` needed) |
+| `lib/login.lua` | reads the login URL and the half-block QR code from `tailscale up --qr` |
+| `scripts/tailscale.sh` | starts and stops the daemon, handles autostart (from mja00's app) |
+| `scripts/update.sh` | in-app updater (from mja00's app) |
+| `fskit/` | vendored fskit 0.3.1 |
+| `bin/` | LÖVE 11.5 for aarch64 |
+| `ts/` | the Tailscale binaries, added by `build.sh` |
+
+## Build
+
+```sh
+./build.sh                       # dist/TailscaleMu-dev-{andromeda,supernova}.muxapp (test build, never self-updates)
+APP_VERSION=v2.0.0 ./build.sh    # release build
+```
+
+Downloads the pinned Tailscale release from `pkgs.tailscale.com` and checks its SHA-256. To change the version, override both `TS_VERSION` and `TS_SHA256`.
 
 ## Releases
 
-A daily workflow checks `pkgs.tailscale.com` and opens a `chore: bump tailscale to X.Y.Z` PR when a new stable version ships. The PR's build run smoke-tests the archive on an arm64 runner with `test/smoke.sh`, which installs the app, starts the daemon, checks the `status --json` fields the menu reads, and drives the menu through a pseudo-terminal until it shows a login URL. It cannot cover the device's 4.9 kernel or MustardOS, so the run also uploads `Tailscale.muxapp` to try on a device. After merging, push a `vX.Y.Z` tag and the release workflow builds and publishes it.
+A daily workflow checks `pkgs.tailscale.com` and opens a `chore: bump tailscale to X.Y.Z` PR when a new stable version ships. Each build smoke-tests both packages on an arm64 runner with `test/smoke.sh`: it unpacks the package, starts the daemon, switches autostart on and off, and feeds real `status --json` and `up --qr` output through the app's Lua parsers (`test/parsers.lua`). It can't cover the device kernel or MustardOS. Push a `vX.Y.Z` tag to build and publish both packages.
 
-## License
+## Licence
 
-MIT for this project. The bundled Tailscale binaries are BSD-3-Clause; their licence ships in the app as `bin/LICENSE.tailscale`. Tailscale is a trademark of Tailscale Inc.; this project is not affiliated with Tailscale or MustardOS.
+MIT for this project (see `LICENSE`, from the upstream project). The vendored **fskit** is GPL-3.0 with a non-commercial exception (see the [fskit repo](https://github.com/fragilesilver/fskit)); its fonts are SIL OFL 1.1. The bundled Tailscale binaries are BSD-3-Clause; their licence ships as `ts/LICENSE.tailscale`. Tailscale is a trademark of Tailscale Inc.; this project is not affiliated with Tailscale or MustardOS.

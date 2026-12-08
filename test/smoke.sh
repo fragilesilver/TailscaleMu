@@ -1,13 +1,15 @@
 #!/bin/sh
-# Installs dist/Tailscale.muxapp into a temp dir and drives the daemon and menu the way the device does.
-# Needs root, arm64 Linux, network access, jq, unzip and util-linux `script`.
+# Installs a TailscaleMu package into a temp dir and drives the daemon the way the app does, then feeds
+# the CLI's real output through the app's Lua parsers (lib/json.lua, lib/login.lua).
+# Needs root, arm64 Linux, network access, unzip and luajit.
+#   sudo ./test/smoke.sh [dist/TailscaleMu-...-andromeda.muxapp]
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 TS_VERSION=$(sed -n 's/^TS_VERSION=.*:-\([^}]*\)}.*/\1/p' "$ROOT/build.sh")
+PKG="${1:-$(find "$ROOT/dist" -name 'TailscaleMu-*-andromeda.muxapp' | head -n 1)}"
 WORK=$(mktemp -d)
-APP="$WORK/Tailscale"
-MENU_LOG="$WORK/menu.log"
+APP="$WORK/TailscaleMu"
 
 FAIL() {
 	printf 'FAIL: %s\n' "$1" >&2
@@ -16,53 +18,48 @@ FAIL() {
 }
 
 CLEANUP() {
-	"$APP/tailscale.sh" stop >/dev/null 2>&1 || true
+	"$APP/scripts/tailscale.sh" stop >/dev/null 2>&1 || true
 	rm -rf "$WORK"
 }
 trap CLEANUP EXIT
 
-unzip -q "$ROOT/dist/Tailscale.muxapp" -d "$WORK"
+unzip -q "$PKG" -d "$WORK"
+# Info-ZIP on some hosts drops modes; the launcher chmods these on the device too
+chmod +x "$APP/ts/"tailscale* "$APP/scripts/"*.sh "$APP/mux_launch.sh" "$APP/bin/love"
 
-for f in tailscale.sh menu.sh mux_launch.sh update.sh bin/tailscale bin/tailscaled; do
-	[ -x "$APP/$f" ] || FAIL "$f missing or not executable in the archive"
+for f in main.lua conf.lua mux_launch.sh mux_lang.ini VERSION FLAVOR fskit/init.lua lib/json.lua lib/job.lua \
+	lib/login.lua scripts/tailscale.sh scripts/update.sh ts/tailscale ts/tailscaled ts/LICENSE.tailscale bin/love; do
+	[ -e "$APP/$f" ] || FAIL "$f missing from the archive"
 done
+# Archive Manager wants everything inside the app folder
+[ "$(unzip -Z1 "$PKG" | grep -cv '^TailscaleMu/')" -eq 0 ] || FAIL "archive has entries outside TailscaleMu/"
+printf 'ok: package layout (%s)\n' "$(cat "$APP/FLAVOR")"
 
-ACTUAL_VERSION=$("$APP/bin/tailscale" version | head -n 1)
+ACTUAL_VERSION=$("$APP/ts/tailscale" version | head -n 1)
 [ "$ACTUAL_VERSION" = "$TS_VERSION" ] || FAIL "tailscale version is $ACTUAL_VERSION, expected $TS_VERSION"
 printf 'ok: bundled tailscale %s\n' "$ACTUAL_VERSION"
 
-"$APP/tailscale.sh" start || FAIL "tailscale.sh start did not create the socket"
+"$APP/scripts/tailscale.sh" start || FAIL "tailscale.sh start did not create the socket"
 pidof tailscaled >/dev/null || FAIL "tailscaled is not running"
-[ "$(readlink /usr/bin/tailscale)" = "$APP/bin/tailscale" ] || FAIL "/usr/bin/tailscale is not linked to the bundled CLI"
+[ "$(readlink /usr/bin/tailscale)" = "$APP/ts/tailscale" ] || FAIL "/usr/bin/tailscale is not linked to the bundled CLI"
 printf 'ok: daemon started\n'
 
-# The menu reads these fields, so a renamed one would silently show the wrong status
-STATE=$(tailscale status --json | jq -r '.BackendState')
-[ "$STATE" = "NeedsLogin" ] || FAIL "fresh daemon BackendState is $STATE, expected NeedsLogin"
-tailscale status --json | jq -e 'has("Self")' >/dev/null || FAIL "status --json has no Self"
-printf 'ok: status --json reports NeedsLogin\n'
+# Autostart writes and removes the right file for the OS (no hook.sh here, so Andromeda's init dir)
+export MUOS_STORE_DIR="$WORK/store"
+mkdir -p /opt/muos/script/var
+[ -f /opt/muos/script/var/config.sh ] || printf 'GET_VAR() { printf 1; }\nSET_VAR() { :; }\n' >/opt/muos/script/var/config.sh
+"$APP/scripts/tailscale.sh" autostart on || FAIL "autostart on failed"
+[ -f "$MUOS_STORE_DIR/init/tailscalemu.sh" ] || FAIL "autostart did not write init/tailscalemu.sh"
+"$APP/scripts/tailscale.sh" autostart || FAIL "autostart does not report on"
+"$APP/scripts/tailscale.sh" autostart off
+"$APP/scripts/tailscale.sh" autostart && FAIL "autostart still on after off"
+printf 'ok: autostart on/off\n'
 
-# Start opens Log In, B cancels it, B leaves the pause screen, B exits the menu
-{
-	sleep 3
-	printf '\r'
-	sleep 15
-	printf '\177'
-	sleep 3
-	printf '\177'
-	sleep 2
-	printf '\177'
-	sleep 2
-} | timeout 60 script -qfec "sh '$APP/menu.sh'" "$MENU_LOG" >/dev/null || FAIL "menu did not exit cleanly"
+tailscale status --json >"$WORK/status.json" || true
+timeout 20 tailscale up --qr --qr-format=small >"$WORK/login.txt" 2>&1 || true
 
-# Strip ANSI sequences so the checks match the visible text
-TEXT=$(sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$MENU_LOG")
-for want in "Tailscale $TS_VERSION" "Status:  Needs login" "Log In" "Login cancelled"; do
-	printf '%s' "$TEXT" | grep -qF "$want" || FAIL "menu output is missing \"$want\""
-done
-printf '%s' "$TEXT" | grep -qE 'https://login\.tailscale\.com/a/[0-9A-Za-z]+' || FAIL "Log In did not print a login URL"
-printf 'ok: menu shows status, login URL and cancels\n'
+luajit "$ROOT/test/parsers.lua" "$APP" "$WORK/status.json" "$WORK/login.txt" || FAIL "Lua parsers rejected the CLI output"
 
-"$APP/tailscale.sh" stop
+"$APP/scripts/tailscale.sh" stop
 pidof tailscaled >/dev/null && FAIL "tailscaled still running after stop"
 printf 'ok: daemon stopped\n'
