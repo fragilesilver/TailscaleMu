@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Lint
-        run: shellcheck -s sh build.sh Tailscale/*.sh
+        run: shellcheck -s sh build.sh mux_launch.sh scripts/*.sh test/*.sh
 
       - name: Build
         env:
@@ -27,16 +27,23 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           TS_VERSION=$(sed -n 's/^TS_VERSION=.*:-\([^}]*\)}.*/\1/p' build.sh)
-          SHA256=$(sha256sum dist/Tailscale.muxapp | cut -d' ' -f1)
-          # The in-app updater verifies downloads against this file
-          printf '%s  Tailscale.muxapp\n' "$SHA256" >dist/Tailscale.muxapp.sha256
+          V=${TAG#v}
+          A=TailscaleMu-$V-andromeda.muxapp
+          S=TailscaleMu-$V-supernova.muxapp
 
           cat >notes.md <<EOF
-          Bundles official Tailscale ${TS_VERSION} (arm64) for MustardOS 2606.0+.
+          TailscaleMu ${TAG}, bundling official Tailscale ${TS_VERSION} (arm64).
 
-          Install: copy \`Tailscale.muxapp\` to \`ARCHIVE\` on SD1, install it from Applications > Archive Manager, then open Applications > Tailscale. Already on v1.0.3 or later? Choose Update in the app instead.
+          | MustardOS | Package |
+          |---|---|
+          | 2606.0 Andromeda | \`$A\` |
+          | 2612 Supernova | \`$S\` |
 
-          SHA-256: \`${SHA256}\`
+          Install: copy the package for your MustardOS release to \`ARCHIVE\` on SD1, install it from Applications > Archive Manager, then open Applications > Tailscale. Already on TailscaleMu? Choose Update in the app instead.
+
+          SHA-256:
+          - \`$A\`: \`$(cut -d' ' -f1 dist/$A.sha256)\`
+          - \`$S\`: \`$(cut -d' ' -f1 dist/$S.sha256)\`
           EOF
 
-          gh release create "$TAG" dist/Tailscale.muxapp dist/Tailscale.muxapp.sha256 --title "$TAG" --notes-file notes.md
+          gh release create "$TAG" dist/$A dist/$A.sha256 dist/$S dist/$S.sha256 --title "$TAG" --notes-file notes.md

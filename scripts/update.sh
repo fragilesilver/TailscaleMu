@@ -1,17 +1,18 @@
 #!/bin/sh
-# Checks GitHub for a newer release of this app and installs it in place.
+# Checks GitHub for a newer TailscaleMu release and installs it in place.
 # check: exit 0 and record the tag if newer, 1 if up to date, 2 on error. install: update if newer.
+# Based on mja00/muos-tailscale-plugin's updater.
 
-APP_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-REPO="mja00/muos-tailscale-plugin"
+APP_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+APP_NAME=$(basename "$APP_DIR")
+REPO="fragilesilver/TailscaleMu"
 API_URL="https://api.github.com/repos/$REPO/releases/latest"
 DOWNLOAD_URL="https://github.com/$REPO/releases/download"
-LATEST_FILE="/tmp/tailscale-app-latest"
-
-JQ="/opt/muos/bin/jq"
-[ -x "$JQ" ] || JQ="jq"
+LATEST_FILE="/tmp/tailscalemu-latest"
 
 CURRENT=$(cat "$APP_DIR/VERSION" 2>/dev/null)
+# andromeda or supernova: which package to fetch. Stamped by build.sh.
+FLAVOR=$(cat "$APP_DIR/FLAVOR" 2>/dev/null)
 
 FETCH() {
 	if command -v curl >/dev/null 2>&1; then
@@ -39,12 +40,19 @@ NEWER() {
 CHECK() {
 	rm -f "$LATEST_FILE"
 
-	# Test builds from PRs are not releases, and "updating" them could install an older version
+	# Test builds are not releases, and "updating" them could install an older version
 	case "$CURRENT" in
 		v[0-9]*) ;;
 		*)
 			printf 'This is a test build (%s), so it does not update itself\n' "${CURRENT:-unknown}" >&2
 			return 1
+			;;
+	esac
+	case "$FLAVOR" in
+		andromeda | supernova) ;;
+		*)
+			printf 'Unknown package flavour "%s"\n' "$FLAVOR" >&2
+			return 2
 			;;
 	esac
 
@@ -54,7 +62,7 @@ CHECK() {
 		printf 'Could not reach GitHub. Check the Wi-Fi connection.\n' >&2
 		return 2
 	fi
-	LATEST=$("$JQ" -r '.tag_name // empty' "$JSON" 2>/dev/null)
+	LATEST=$(tr -d '\n' <"$JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 	rm -f "$JSON"
 
 	case "$LATEST" in
@@ -85,17 +93,18 @@ INSTALL() {
 		2) return 1 ;;
 	esac
 	LATEST=$(cat "$LATEST_FILE")
+	ASSET="TailscaleMu-${LATEST#v}-$FLAVOR.muxapp"
 
 	# Staging next to the app keeps the final swap a rename on the same filesystem
 	PARENT=$(dirname "$APP_DIR")
-	NEW="$PARENT/.Tailscale.new"
-	OLD="$PARENT/.Tailscale.old"
+	NEW="$PARENT/.$APP_NAME.new"
+	OLD="$PARENT/.$APP_NAME.old"
 	WORK=$(mktemp -d) || return 1
 	rm -rf "$NEW" "$OLD"
 
 	printf 'Downloading %s...\n' "$LATEST"
-	if ! FETCH "$DOWNLOAD_URL/$LATEST/Tailscale.muxapp" "$WORK/app.zip" ||
-		! FETCH "$DOWNLOAD_URL/$LATEST/Tailscale.muxapp.sha256" "$WORK/app.sha256"; then
+	if ! FETCH "$DOWNLOAD_URL/$LATEST/$ASSET" "$WORK/app.zip" ||
+		! FETCH "$DOWNLOAD_URL/$LATEST/$ASSET.sha256" "$WORK/app.sha256"; then
 		rm -rf "$WORK"
 		printf 'Download failed\n'
 		return 1
@@ -110,40 +119,43 @@ INSTALL() {
 	fi
 
 	mkdir -p "$NEW"
-	if ! unzip -q "$WORK/app.zip" -d "$NEW" || [ ! -x "$NEW/Tailscale/tailscale.sh" ] || [ ! -x "$NEW/Tailscale/bin/tailscaled" ]; then
+	if ! unzip -q "$WORK/app.zip" -d "$NEW" || [ ! -f "$NEW/TailscaleMu/scripts/tailscale.sh" ] ||
+		[ ! -f "$NEW/TailscaleMu/ts/tailscaled" ]; then
 		rm -rf "$WORK" "$NEW"
 		printf 'Could not unpack the update\n'
 		return 1
 	fi
 	rm -rf "$WORK"
+	chmod 755 "$NEW/TailscaleMu/ts/"tailscale* "$NEW/TailscaleMu/scripts/"*.sh \
+		"$NEW/TailscaleMu/mux_launch.sh" "$NEW/TailscaleMu/bin/love" 2>/dev/null
 
 	printf 'Installing...\n'
 	WAS_RUNNING=""
 	if pidof tailscaled >/dev/null 2>&1; then
 		WAS_RUNNING=1
-		"$APP_DIR/tailscale.sh" stop
+		"$APP_DIR/scripts/tailscale.sh" stop
 	fi
 
-	# Login state and the custom control server survive the update
-	for KEEP in state login_server; do
-		[ -e "$APP_DIR/$KEEP" ] && mv "$APP_DIR/$KEEP" "$NEW/Tailscale/$KEEP"
+	# Login state, the custom control server and settings survive the update
+	for KEEP in state login_server save; do
+		[ -e "$APP_DIR/$KEEP" ] && mv "$APP_DIR/$KEEP" "$NEW/TailscaleMu/$KEEP"
 	done
 
-	if mv "$APP_DIR" "$OLD" && mv "$NEW/Tailscale" "$APP_DIR"; then
+	if mv "$APP_DIR" "$OLD" && mv "$NEW/TailscaleMu" "$APP_DIR"; then
 		rm -rf "$OLD" "$NEW"
 	else
 		[ -d "$OLD" ] && [ ! -e "$APP_DIR" ] && mv "$OLD" "$APP_DIR"
-		for KEEP in state login_server; do
-			[ -e "$NEW/Tailscale/$KEEP" ] && mv "$NEW/Tailscale/$KEEP" "$APP_DIR/$KEEP"
+		for KEEP in state login_server save; do
+			[ -e "$NEW/TailscaleMu/$KEEP" ] && mv "$NEW/TailscaleMu/$KEEP" "$APP_DIR/$KEEP"
 		done
 		rm -rf "$NEW"
 		printf 'Could not replace the app, kept %s\n' "$CURRENT"
-		[ -n "$WAS_RUNNING" ] && "$APP_DIR/tailscale.sh" start
+		[ -n "$WAS_RUNNING" ] && "$APP_DIR/scripts/tailscale.sh" start
 		return 1
 	fi
 
 	rm -f "$LATEST_FILE"
-	[ -n "$WAS_RUNNING" ] && "$APP_DIR/tailscale.sh" start
+	[ -n "$WAS_RUNNING" ] && "$APP_DIR/scripts/tailscale.sh" start
 	printf 'Updated to %s\n' "$LATEST"
 }
 

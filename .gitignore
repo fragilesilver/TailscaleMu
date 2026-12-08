@@ -1,2 +1,15 @@
+# build output
 build/
 dist/
+
+# on-device runtime data
+/save/
+/state/
+/ts/
+/login_server
+*.log
+.local/
+
+# OS cruft
+.DS_Store
+Thumbs.db
