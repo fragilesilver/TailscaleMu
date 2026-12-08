@@ -26,7 +26,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          TS_VERSION=$(sed -n 's/^TS_VERSION=.*:-\([^}]*\)}.*//p' build.sh)
+          TS_VERSION=$(sed -n 's/^TS_VERSION=.*:-\([^}]*\)}.*/\1/p' build.sh)
           V=${TAG#v}
           A=TailscaleMu-$V-andromeda.muxapp
           S=TailscaleMu-$V-supernova.muxapp
